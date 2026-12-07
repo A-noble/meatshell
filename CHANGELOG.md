@@ -5,6 +5,9 @@ All notable changes are documented here. 本文件记录所有重要变更。
 
 ## [Unreleased]
 
+- **修复 SGR 鼠标上报下按住左键拖动被报成"无按键移动"，且松开事件从不发送（#615）。** 全屏 TUI（备用屏幕）里，左键按下会转发给远端，但抬手时没有任何事件发出，远端一直以为按钮还按着——PI 里折叠的 tool call 块点不开；同时拖动过程上报的是 `35`（motion + 无按键，即悬停），而不是 `32`（motion + 左键），micro 因此无法拖动选中文本。现在按 `32 + 按键号` 编码拖动，并保证每次转发的按下都有且只有一次松开（SGR 用小写 `m`）；两者都由 `tests/ui_mouse_report.rs` 在源码层面守住，编码路径另有单元测试。
+- **Fix drag reports arriving as "no button held", and the release never being sent (#615).** In a full-screen TUI (alternate screen) a left press was forwarded to the remote but pointer-up sent nothing, so the remote kept the button latched — collapsed tool-call blocks in PI could not be clicked; and drags were reported as `35` (motion with no button, i.e. a hover) instead of `32` (motion with the left button held), which is why micro could not drag-select text. Drags are now encoded as `32 + button` and every forwarded press is closed by exactly one release (lowercase `m` for SGR); `tests/ui_mouse_report.rs` guards both at the source level, and the encoder has unit tests.
+
 - **液态铬的斜向高光会流动了。** 之前那是一整块固定的 104° 反光：静态渐变虽然贴近设计稿，但"液态"材质不动就只剩平涂感。现在高光画在一块比窗口宽 480px 的金属板上，板子在 16 秒内左右往复滑动，斜向阴影随之缓慢漂移。代价做了控制：不用逐帧 `animate`（那会让软件渲染整窗每秒重绘 60 次），而是以 160ms 一步（约 6 fps）推进，窗口失焦即停（#499 同一套空闲守卫），全屏终端里不绘制。
 - **Liquid Chrome's reflection flows.** The skin used to paint one fixed 104° sheet: true to the design board, but a material called "liquid" that never moves reads as flat paint. The reflection is now painted on a plate 480px wider than the window, and the plate oscillates left↔right over 16s, so the diagonal shadow drifts with it. The cost is bounded: no per-frame `animate` (which would repaint the whole window 60 times a second in the software renderer) — it steps every 160ms (≈6 fps), stops when the window loses focus (the same idle guard as #499), and is not drawn in full-screen terminals.
 
