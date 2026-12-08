@@ -440,3 +440,7 @@ mod modal_layers_tests;
 #[cfg(test)]
 #[path = "../tests/app/window_focus/mod.rs"]
 mod window_focus_tests;
+
+#[cfg(test)]
+#[path = "../tests/app/theme_qa/mod.rs"]
+mod theme_qa_tests;
