@@ -23,6 +23,14 @@ pub(super) const STATE_RUNNING: i32 = 0;
 pub(super) const STATE_EXITED: i32 = 1;
 pub(super) const STATE_FAILED: i32 = 2;
 
+/// Who draws the pointer, mirrored by `RdpTabState.pointer-kind` in
+/// `ui/rdp_view.slint`. The tab draws the far side's pointer itself, so it is
+/// the one moving it: a pointer composited into the frame only moved when the
+/// desktop repainted (#625).
+pub(super) const POINTER_HIDDEN: i32 = 0;
+pub(super) const POINTER_BITMAP: i32 = 1;
+pub(super) const POINTER_SYSTEM: i32 = 2;
+
 /// One RDP tab's session thread. `generation` lets a late event notice that the
 /// tab reconnected in the meantime and must not report the old session.
 struct LiveSession {
@@ -587,7 +595,12 @@ pub(super) fn open(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str, se
             // Until the far side says otherwise, the tab shows its own arrow:
             // a desktop with no cursor at all is unusable, and the first
             // pointer update arrives long after the first frame (#625).
-            system_cursor: true,
+            pointer_kind: POINTER_SYSTEM,
+            pointer_image: slint::Image::default(),
+            pointer_w: 0,
+            pointer_h: 0,
+            pointer_hot_x: 0,
+            pointer_hot_y: 0,
         },
     );
     // A session that cannot even be described is rejected here rather than one
@@ -624,9 +637,7 @@ pub(super) fn start(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
         row.live = false;
         row.screen = slint::Image::default();
         forget_desktop(row);
-        // The previous session may have left the OS cursor hidden; a new one
-        // starts out showing it until it says otherwise.
-        row.system_cursor = true;
+        forget_pointer(row);
         row.status = t("正在连接…", "Connecting…").into();
         row.detail = String::new().into();
     });
@@ -704,11 +715,11 @@ pub(super) fn start(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
                     }
                 }
                 rdp_live::Event::Frame => publish_frame(&win, &tab_id, &frame),
-                // The far side changed who owns the pointer: either it is
-                // painted into the frame now, or the tab has to show the
-                // system arrow because nothing is (#625).
-                rdp_live::Event::Cursor(cursor) => {
-                    update_row(&win, &tab_id, |row| apply_cursor(row, cursor));
+                // The far side changed the pointer: either a bitmap to draw at
+                // the mouse position, or its own default arrow, or nothing at
+                // all (#625).
+                rdp_live::Event::Pointer(pointer) => {
+                    update_row(&win, &tab_id, |row| apply_pointer(row, &pointer));
                 }
                 // The server adopted the size asked for, so the tab scales the
                 // frame 1:1 from now on.
@@ -881,13 +892,70 @@ fn forget_desktop(row: &mut RdpTabState) {
     row.desk_height = 0;
 }
 
-/// Take the cursor the session just handed over.
+/// Drop whatever pointer the last session left on the tab: a new one starts out
+/// showing the system arrow until it says otherwise, or the tab would come up
+/// with a pointer the far side never sent.
+fn forget_pointer(row: &mut RdpTabState) {
+    row.pointer_kind = POINTER_SYSTEM;
+    row.pointer_image = slint::Image::default();
+    row.pointer_w = 0;
+    row.pointer_h = 0;
+    row.pointer_hot_x = 0;
+    row.pointer_hot_y = 0;
+}
+
+/// Take the pointer the session just handed over.
 ///
-/// A desktop that draws its own pointer has to have the OS cursor out of the
-/// way, and a desktop that asked for the client's default pointer has to have
-/// it back — hiding both left the tab with no pointer to move at all (#625).
-pub(super) fn apply_cursor(row: &mut RdpTabState, cursor: rdp_live::Cursor) {
-    row.system_cursor = matches!(cursor, rdp_live::Cursor::System);
+/// The tab owns the pointer: it draws the far side's bitmap at the mouse
+/// position, or shows the system arrow when the far side asks for it, or
+/// nothing at all when the desktop hid it. Whatever was drawn before goes
+/// first — a stale arrow left over from the previous shape is exactly the
+/// "ghost cursor" a desktop cannot afford.
+pub(super) fn apply_pointer(row: &mut RdpTabState, pointer: &rdp_live::Pointer) {
+    let (kind, image, size, hotspot) = match pointer {
+        rdp_live::Pointer::Hidden => (POINTER_HIDDEN, slint::Image::default(), (0, 0), (0, 0)),
+        rdp_live::Pointer::System => (POINTER_SYSTEM, slint::Image::default(), (0, 0), (0, 0)),
+        rdp_live::Pointer::Bitmap(bitmap) => {
+            let hotspot = (i32::from(bitmap.hotspot_x), i32::from(bitmap.hotspot_y));
+            let size = (i32::from(bitmap.width), i32::from(bitmap.height));
+            (POINTER_BITMAP, pointer_image(bitmap), size, hotspot)
+        }
+    };
+    row.pointer_kind = kind;
+    row.pointer_image = image;
+    row.pointer_w = size.0;
+    row.pointer_h = size.1;
+    row.pointer_hot_x = hotspot.0;
+    row.pointer_hot_y = hotspot.1;
+}
+
+/// The far side's pointer as an image the tab can draw.
+///
+/// An empty or malformed bitmap becomes an empty image, which the view draws as
+/// nothing — better than a cursor-sized smear of transparent pixels.
+fn pointer_image(bitmap: &rdp_live::PointerBitmap) -> slint::Image {
+    let (width, height) = (usize::from(bitmap.width), usize::from(bitmap.height));
+    if width == 0 || height == 0 || bitmap.pixels.len() < width * height * 4 {
+        return slint::Image::default();
+    }
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(
+        u32::try_from(width).unwrap_or(0),
+        u32::try_from(height).unwrap_or(0),
+    );
+    let stride = width * 4;
+    for (y, row) in buffer.make_mut_slice().chunks_mut(width).enumerate() {
+        let from = y * stride;
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let at = from + x * 4;
+            *pixel = slint::Rgba8Pixel {
+                r: bitmap.pixels[at],
+                g: bitmap.pixels[at + 1],
+                b: bitmap.pixels[at + 2],
+                a: bitmap.pixels[at + 3],
+            };
+        }
+    }
+    slint::Image::from_rgba8(buffer)
 }
 
 /// The desktop inside a frame, in frame pixels, as `(x, y, width, height)`.

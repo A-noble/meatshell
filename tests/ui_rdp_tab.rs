@@ -140,8 +140,28 @@ fn state(state: i32, status: &str, detail: &str) -> RdpTabState {
         desk_y: 0,
         desk_width: 0,
         desk_height: 0,
-        system_cursor: true,
+        pointer_kind: 2, // the system arrow, until the far side says otherwise
+        pointer_image: slint::Image::default(),
+        pointer_w: 0,
+        pointer_h: 0,
+        pointer_hot_x: 0,
+        pointer_hot_y: 0,
     }
+}
+
+/// A pointer bitmap the tab is asked to draw: an opaque red square, so it can
+/// be told apart from the desktop under it.
+fn fake_pointer(size: u32) -> slint::Image {
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(size, size);
+    for pixel in buffer.make_mut_slice() {
+        *pixel = slint::Rgba8Pixel {
+            r: 0xe0,
+            g: 0x20,
+            b: 0x20,
+            a: 0xff,
+        };
+    }
+    slint::Image::from_rgba8(buffer)
 }
 
 /// A recognisable "desktop": a solid colour with a band across the top, so a
@@ -521,13 +541,13 @@ fn a_frame_of_the_old_aspect_ratio_is_cropped_not_squashed() {
     }
 }
 
-/// Who draws the pointer is the far side's call, and the tab has to follow it:
-/// a desktop that composites its own pointer needs the OS cursor out of the way,
-/// while one that asked for the client's default pointer paints nothing into the
-/// frame — hiding the OS cursor there too left the tab with no cursor at all,
-/// which on a Windows server is the standard arrow (#625).
+/// Exactly one cursor is on screen, and who owns it is the far side's call: the
+/// system arrow when it asked for the default pointer, nothing while the tab
+/// paints the pointer it was sent, nothing while the desktop hid it. Showing
+/// both gives two arrows that drift apart once the desktop is scaled; showing
+/// neither is what left a Windows desktop with no pointer at all (#625).
 #[test]
-fn the_tab_keeps_its_own_cursor_only_while_the_desktop_draws_none() {
+fn the_tab_keeps_its_own_cursor_only_while_the_far_side_draws_none() {
     let (window, ui) = fixture(state(0, "Remote desktop running", ""));
     let mut info = state(0, "Remote desktop running", "");
     info.screen = fake_desktop(800, 560);
@@ -535,7 +555,8 @@ fn the_tab_keeps_its_own_cursor_only_while_the_desktop_draws_none() {
     info.remote_width = 800;
     info.remote_height = 560;
 
-    info.system_cursor = true;
+    // The default pointer: the far side draws nothing, so the tab must.
+    info.pointer_kind = 2;
     ui.set_info(info.clone());
     render(&window);
     assert!(
@@ -543,11 +564,80 @@ fn the_tab_keeps_its_own_cursor_only_while_the_desktop_draws_none() {
         "the default pointer the far side asked for is not shown, so the desktop has no cursor"
     );
 
-    info.system_cursor = false;
+    // Its own bitmap: the OS arrow would sit on top of it.
+    info.pointer_kind = 1;
+    ui.set_info(info.clone());
+    render(&window);
+    assert!(
+        !ui.get_system_cursor(),
+        "the OS arrow stayed on top of the pointer the tab draws itself"
+    );
+
+    // Hidden by the far side: no cursor at all.
+    info.pointer_kind = 0;
     ui.set_info(info);
     render(&window);
     assert!(
         !ui.get_system_cursor(),
-        "the OS arrow stayed on top of a pointer the desktop paints itself"
+        "a pointer the desktop hid came back as the OS arrow"
+    );
+}
+
+/// The tab draws the far side's pointer at the mouse position, so it is under
+/// the mouse on the very next frame instead of waiting for the desktop to
+/// repaint — the pointer only travelled when the far side redrew, which is what
+/// "the mouse almost cannot move" was (#625).
+#[test]
+fn the_far_side_pointer_follows_the_mouse() {
+    let (window, ui) = fixture(state(0, "Remote desktop running", ""));
+    let mut info = state(0, "Remote desktop running", "");
+    info.screen = fake_desktop(800, 560);
+    info.live = true;
+    info.remote_width = 800;
+    info.remote_height = 560;
+    info.pointer_kind = 1;
+    info.pointer_image = fake_pointer(8);
+    info.pointer_w = 8;
+    info.pointer_h = 8;
+    ui.set_info(info);
+    render(&window);
+
+    let move_to = |x: f32, y: f32| {
+        window.dispatch_event(slint::platform::WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(x, y),
+        });
+        render(&window)
+    };
+    // The pointer is drawn at its own scale (cover) and its hotspot, so look a
+    // little around the mouse rather than at one exact pixel.
+    let red_near = |pixels: &[Rgb8Pixel], cx: usize, cy: usize| {
+        let rows = cy.saturating_sub(2)..(cy + 12).min(H);
+        let columns = cx.saturating_sub(2)..(cx + 12).min(W);
+        rows.into_iter().any(|y| {
+            columns.clone().any(|x| {
+                let p = &pixels[y * W + x];
+                p.r > 180 && p.g < 80 && p.b < 80
+            })
+        })
+    };
+
+    let first = move_to(120.0, 120.0);
+    assert!(
+        red_near(&first, 120, 120),
+        "the pointer the far side sent is not drawn under the mouse"
+    );
+    assert!(
+        !red_near(&first, 400, 300),
+        "a second pointer was drawn where the mouse is not"
+    );
+
+    let second = move_to(400.0, 300.0);
+    assert!(
+        red_near(&second, 400, 300),
+        "the pointer did not follow the mouse to its new position"
+    );
+    assert!(
+        !red_near(&second, 120, 120),
+        "the pointer was left behind at its old position"
     );
 }
