@@ -86,6 +86,22 @@ pub(crate) struct Frame {
     pub(crate) seq: u64,
 }
 
+/// Who owns the pointer.
+///
+/// The client composites the server's pointer into the frame it hands the tab,
+/// which is why the tab hides the OS cursor while a desktop is up. That is only
+/// half the protocol: a server can also say "draw your own default pointer"
+/// (`TS_PTRMSGTYPE_SYSTEM` / `SYSPTR_DEFAULT`) — Windows does exactly that for
+/// the standard arrow — and then nothing is composited and the tab has to show
+/// the system arrow, or the desktop has no visible pointer at all (#625).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Cursor {
+    /// The pointer is part of the picture, or hidden by the far side.
+    InFrame,
+    /// The far side asked for the client's own pointer.
+    System,
+}
+
 /// What the worker reports back to the window.
 pub(crate) enum Event {
     /// The session is up: the desktop size is known and frames will follow.
@@ -95,6 +111,8 @@ pub(crate) enum Event {
     Resized { width: u16, height: u16 },
     /// A new frame is in the shared buffer.
     Frame,
+    /// Which cursor the tab should show from now on.
+    Cursor(Cursor),
     /// The far side ended the session on its own: it logged off, or the desktop
     /// was closed. This is not a failure — nothing went wrong on the wire — but
     /// the tab still has to stop showing a desktop that no longer exists.
@@ -486,7 +504,11 @@ fn session_loop(
                     }
                 }
                 ActiveStageOutput::Terminate(_) => terminated = true,
-                _ => {}
+                other => {
+                    if let Some(cursor) = cursor_change(other) {
+                        on_event(Event::Cursor(cursor));
+                    }
+                }
             }
         }
         if copy_damage(&mut stage, &image, frame) && pending.is_none() {
@@ -722,6 +744,23 @@ fn encode(input: Input, stage: &mut ActiveStage, image: &mut DecodedImage) -> Ve
         // A resize is not an input event: it rides the Display Control channel,
         // which the session loop handles before this point.
         Input::Resize { .. } => Vec::new(),
+    }
+}
+
+/// Which cursor an output asks for, if it says anything about the pointer.
+///
+/// `PointerDefault` is the far side saying "show your own pointer": IronRDP has
+/// already removed the composited one from the image and expects the consumer
+/// to draw the OS cursor. `PointerHidden` (which also precedes every redrawn
+/// custom pointer) and an accelerated `PointerBitmap` both mean the pointer is
+/// not the client's business, so the tab keeps its own cursor out of the way.
+fn cursor_change(output: &ActiveStageOutput) -> Option<Cursor> {
+    match output {
+        ActiveStageOutput::PointerDefault => Some(Cursor::System),
+        ActiveStageOutput::PointerHidden | ActiveStageOutput::PointerBitmap(_) => {
+            Some(Cursor::InFrame)
+        }
+        _ => None,
     }
 }
 
@@ -1232,5 +1271,25 @@ mod tests {
         publish_if_due(&on_event, &mut pending, &mut last_push, &meter, false);
         assert_eq!(pushes.get(), 1, "an endless stream stalled the picture");
         assert!(pending.is_none());
+    }
+
+    /// "Use your own default pointer" is the one pointer message that leaves the
+    /// frame empty: IronRDP removes the composited pointer and expects the
+    /// consumer to draw the OS cursor. Ignoring it, as the tab did, hid both —
+    /// the desktop then had no pointer to move at all (#625).
+    #[test]
+    fn a_default_pointer_hands_the_cursor_back_to_the_window() {
+        assert_eq!(
+            cursor_change(&ActiveStageOutput::PointerDefault),
+            Some(Cursor::System)
+        );
+        assert_eq!(
+            cursor_change(&ActiveStageOutput::PointerHidden),
+            Some(Cursor::InFrame),
+            "a hidden pointer must take the OS cursor away again"
+        );
+        // Everything else is a picture update, not a statement about the
+        // pointer: it must not flip the cursor on every frame.
+        assert_eq!(cursor_change(&ActiveStageOutput::ResponseFrame(Vec::new())), None);
     }
 }

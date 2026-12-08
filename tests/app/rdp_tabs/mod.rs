@@ -303,3 +303,28 @@ fn a_card_that_already_ended_is_left_alone() {
     assert_eq!(row.status.as_str(), "Remote desktop disconnected");
     assert_eq!(row.detail.as_str(), "Disconnected from the tab");
 }
+
+/// Who draws the pointer is the far side's call. A desktop that composites its
+/// own pointer needs the OS cursor hidden (two cursors drift apart once the
+/// frame is scaled); one that asked for the client's default pointer needs it
+/// back, or the tab has no pointer at all — which is what a Windows server
+/// leaves behind, because it asks for the default pointer instead of sending a
+/// bitmap for the standard arrow (#625).
+#[test]
+fn the_cursor_follows_what_the_far_side_asked_for() {
+    let ui = window();
+    let mut row = running_card(&ui, "rdp-9");
+    assert!(row.system_cursor, "a fresh card shows the system arrow");
+
+    rdp_tabs::apply_cursor(&mut row, crate::rdp_live::Cursor::InFrame);
+    assert!(
+        !row.system_cursor,
+        "a desktop that paints its own pointer must not have the OS arrow on top of it"
+    );
+
+    rdp_tabs::apply_cursor(&mut row, crate::rdp_live::Cursor::System);
+    assert!(
+        row.system_cursor,
+        "the default pointer the far side asked for was dropped, leaving no cursor"
+    );
+}

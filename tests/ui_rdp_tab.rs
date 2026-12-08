@@ -25,7 +25,9 @@ slint::slint! {
         in-out property <int> last-x: -1;
         in-out property <int> last-y: -1;
         in-out property <int> presses: 0;
-        RdpView {
+        // Whether the tab is showing its own cursor, read back from the view.
+        out property <bool> system-cursor: view.system-cursor;
+        view := RdpView {
             width: parent.width;
             height: parent.height;
             info: root.info;
@@ -138,6 +140,7 @@ fn state(state: i32, status: &str, detail: &str) -> RdpTabState {
         desk_y: 0,
         desk_width: 0,
         desk_height: 0,
+        system_cursor: true,
     }
 }
 
@@ -516,4 +519,35 @@ fn a_frame_of_the_old_aspect_ratio_is_cropped_not_squashed() {
     ] {
         assert_ne!(colour(x, y), (0x00, 0x00, 0x00), "a black bar at the {what}");
     }
+}
+
+/// Who draws the pointer is the far side's call, and the tab has to follow it:
+/// a desktop that composites its own pointer needs the OS cursor out of the way,
+/// while one that asked for the client's default pointer paints nothing into the
+/// frame — hiding the OS cursor there too left the tab with no cursor at all,
+/// which on a Windows server is the standard arrow (#625).
+#[test]
+fn the_tab_keeps_its_own_cursor_only_while_the_desktop_draws_none() {
+    let (window, ui) = fixture(state(0, "Remote desktop running", ""));
+    let mut info = state(0, "Remote desktop running", "");
+    info.screen = fake_desktop(800, 560);
+    info.live = true;
+    info.remote_width = 800;
+    info.remote_height = 560;
+
+    info.system_cursor = true;
+    ui.set_info(info.clone());
+    render(&window);
+    assert!(
+        ui.get_system_cursor(),
+        "the default pointer the far side asked for is not shown, so the desktop has no cursor"
+    );
+
+    info.system_cursor = false;
+    ui.set_info(info);
+    render(&window);
+    assert!(
+        !ui.get_system_cursor(),
+        "the OS arrow stayed on top of a pointer the desktop paints itself"
+    );
 }

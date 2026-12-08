@@ -584,6 +584,10 @@ pub(super) fn open(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str, se
             desk_y: 0,
             desk_width: 0,
             desk_height: 0,
+            // Until the far side says otherwise, the tab shows its own arrow:
+            // a desktop with no cursor at all is unusable, and the first
+            // pointer update arrives long after the first frame (#625).
+            system_cursor: true,
         },
     );
     // A session that cannot even be described is rejected here rather than one
@@ -620,6 +624,9 @@ pub(super) fn start(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
         row.live = false;
         row.screen = slint::Image::default();
         forget_desktop(row);
+        // The previous session may have left the OS cursor hidden; a new one
+        // starts out showing it until it says otherwise.
+        row.system_cursor = true;
         row.status = t("正在连接…", "Connecting…").into();
         row.detail = String::new().into();
     });
@@ -697,6 +704,12 @@ pub(super) fn start(win: &AppWindow, host: &Arc<Mutex<RdpHost>>, tab_id: &str) {
                     }
                 }
                 rdp_live::Event::Frame => publish_frame(&win, &tab_id, &frame),
+                // The far side changed who owns the pointer: either it is
+                // painted into the frame now, or the tab has to show the
+                // system arrow because nothing is (#625).
+                rdp_live::Event::Cursor(cursor) => {
+                    update_row(&win, &tab_id, |row| apply_cursor(row, cursor));
+                }
                 // The server adopted the size asked for, so the tab scales the
                 // frame 1:1 from now on.
                 rdp_live::Event::Resized { width, height } => {
@@ -866,6 +879,15 @@ fn forget_desktop(row: &mut RdpTabState) {
     row.desk_y = 0;
     row.desk_width = 0;
     row.desk_height = 0;
+}
+
+/// Take the cursor the session just handed over.
+///
+/// A desktop that draws its own pointer has to have the OS cursor out of the
+/// way, and a desktop that asked for the client's default pointer has to have
+/// it back — hiding both left the tab with no pointer to move at all (#625).
+pub(super) fn apply_cursor(row: &mut RdpTabState, cursor: rdp_live::Cursor) {
+    row.system_cursor = matches!(cursor, rdp_live::Cursor::System);
 }
 
 /// The desktop inside a frame, in frame pixels, as `(x, y, width, height)`.

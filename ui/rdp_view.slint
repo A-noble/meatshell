@@ -26,6 +26,14 @@ export struct RdpTabState {
     desk-y: int,
     desk-width: int,
     desk-height: int,
+    // Who owns the pointer. The client composites the server's pointer into
+    // the frame, so the tab hides the OS cursor and the pointer travels with
+    // the picture — but only while the server is actually sending one. For the
+    // standard arrow a Windows server sends "use your own default pointer"
+    // instead, and nothing is painted into the frame; hiding the OS cursor
+    // then, as this tab used to, left the desktop with no pointer at all
+    // (#625). True = show the system arrow.
+    system-cursor: bool,
 }
 
 export component RdpView inherits Rectangle {
@@ -54,6 +62,12 @@ export component RdpView inherits Rectangle {
     // `width` directly does not.
     out property <length> pane-width: self.width;
     out property <length> pane-height: self.height;
+
+    // The cursor the tab shows, in one place: the desktop's own pointer is
+    // painted into the frame, so the OS arrow is hidden while it is — and shown
+    // again the moment the far side asks for the client's default pointer, or
+    // the tab would be left with no cursor at all.
+    out property <bool> system-cursor: info.system-cursor;
 
     init => { root.report-size(); }
     changed pane-width => { root.report-size(); }
@@ -157,8 +171,10 @@ export component RdpView inherits Rectangle {
                 // The client draws the remote pointer into the frame, at the
                 // remote position and scaled with it. Keeping the system arrow
                 // as well would show two cursors that drift apart once the
-                // desktop is scaled.
-                mouse-cursor: none;
+                // desktop is scaled — but only while one is drawn: when the far
+                // side asks for the client's own pointer, this is the only
+                // cursor the tab has (#625).
+                mouse-cursor: root.system-cursor ? MouseCursor.default : MouseCursor.none;
 
                 // The pane shows the desktop at one uniform scale, cropped to
                 // fit; the click has to undo both the crop and the frame's own
