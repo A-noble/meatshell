@@ -62,6 +62,15 @@ sudo apt install -y --no-install-recommends \
   libudev-dev
 ```
 
+### Fedora / RHEL
+
+Releases also ship an `.rpm` (x86_64 / aarch64) for Fedora, RHEL, Rocky Linux
+and AlmaLinux:
+
+```bash
+sudo dnf install ./meatshell-*-linux-x86_64.rpm
+```
+
 ### macOS
 
 The download is a `.zip` containing the `meatshell.app` bundle:

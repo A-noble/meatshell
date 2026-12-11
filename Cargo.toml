@@ -34,6 +34,26 @@ assets = [
     ["docs/REMOTE_MCP.md", "usr/share/doc/meatshell/", "644"],
 ]
 
+# Fedora / RHEL packages (#626), built by cargo-generate-rpm in the release
+# workflow. The binary lives at target/release/meatshell for the same reason
+# as the deb assets above: CI copies the built binary there before packaging.
+[package.metadata.generate-rpm]
+summary = "Lightweight FinalShell-style SSH/SFTP/terminal client"
+license = "MIT AND Apache-2.0"
+url = "https://github.com/yituorou/meatshell"
+assets = [
+    { source = "target/release/meatshell", dest = "/usr/bin/meatshell", mode = "755" },
+    { source = "assets/meatshell.desktop", dest = "/usr/share/applications/meatshell.desktop", mode = "644" },
+    { source = "assets/icon@512.png", dest = "/usr/share/icons/hicolor/512x512/apps/meatshell.png", mode = "644" },
+    { source = "THIRD_PARTY_NOTICES.md", dest = "/usr/share/doc/meatshell/THIRD_PARTY_NOTICES.md", mode = "644", doc = true },
+    { source = "docs/REMOTE_MCP.md", dest = "/usr/share/doc/meatshell/REMOTE_MCP.md", mode = "644", doc = true },
+]
+
+# RDP hands the session to FreeRDP's xfreerdp3 on Fedora, which is not linked
+# into the binary; recommend it rather than requiring it.
+[package.metadata.generate-rpm.recommends]
+freerdp = "*"
+
 [features]
 # Cloud/server CLI and MCP build without compiling the desktop UI.
 headless = []
